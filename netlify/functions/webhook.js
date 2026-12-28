@@ -164,21 +164,17 @@ async function generateFlashcard(inputHanzi) {
   return card;
 }
 
-// --- Helper CSV (UTF-8, RFC 4180) ---
-function csvEscape(value) {
-  const str = String(value ?? "");
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
+// --- Helper CSV (2 colonne separate da ';', formato Anki HTML) ---
+function sanitizeSemicolon(value) {
+  return String(value ?? "").replace(/\r?\n/g, " ").replace(/;/g, ",").trim();
 }
 
 function buildCsv(rows) {
-  const lines = rows.map((r) =>
-    [r.hanzi, r.pinyin, r.translation, r.example_cn, r.example_en]
-      .map(csvEscape)
-      .join(",")
-  );
+  const lines = rows.map((r) => {
+    const front = sanitizeSemicolon(r.hanzi);
+    const back = `${sanitizeSemicolon(r.pinyin)} - ${sanitizeSemicolon(r.translation)}<br><br>${sanitizeSemicolon(r.example_cn)} - ${sanitizeSemicolon(r.example_en)}`;
+    return `${front};${back}`;
+  });
   return lines.join("\n");
 }
 
