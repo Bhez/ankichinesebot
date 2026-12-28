@@ -113,7 +113,7 @@ async function markCardsAsExported(ids) {
 }
 
 // --- Helper Gemini ---
-async function generateFlashcard(inputHanzi) {
+async function generateFlashcard(inputHanzi, image = null) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
 
   const res = await fetch(url, {
@@ -121,7 +121,17 @@ async function generateFlashcard(inputHanzi) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ role: "user", parts: [{ text: inputHanzi }] }],
+      contents: [
+     {
+       role: "user",
+       parts: image
+         ? [
+             { text: "Read the Chinese word or expression in this cropped image and generate the flashcard." },
+             { inlineData: { mimeType: image.mimeType, data: image.data } },
+           ]
+         : [{ text: inputHanzi }],
+     },
+   ],
       generationConfig: {
         temperature: 0.2,
         responseMimeType: "application/json",
@@ -159,8 +169,10 @@ async function generateFlashcard(inputHanzi) {
     card[field] = card[field].trim();
   }
 
-  // Garantisce che il fronte resti esattamente il vocabolo inviato
-  card.hanzi = inputHanzi;
+  // Garantisce che il fronte resti esattamente il vocabolo inviato (solo per input testuale)
+  if (!image) {
+    card.hanzi = inputHanzi;
+  }
   return card;
 }
 
@@ -176,6 +188,30 @@ function buildCsv(rows) {
     return `${front};${back}`;
   });
   return lines.join("\n");
+}
+
+async function downloadTelegramPhotoBase64(fileId) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+
+  // 1. Chiede a Telegram il percorso del file
+  const infoRes = await fetch(
+    `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`
+  );
+  const info = await infoRes.json();
+  if (!info.ok || !info.result?.file_path) {
+    throw new Error(`Telegram getFile failed: ${JSON.stringify(info)}`);
+  }
+
+  // 2. Scarica l'immagine e la converte in Base64
+  const fileUrl = `https://api.telegram.org/file/bot${token}/${info.result.file_path}`;
+  const imgRes = await fetch(fileUrl);
+  if (!imgRes.ok) {
+    throw new Error(`Telegram file download failed: ${imgRes.status}`);
+  }
+
+  const buffer = Buffer.from(await imgRes.arrayBuffer());
+  const mimeType = info.result.file_path.endsWith(".png") ? "image/png" : "image/jpeg";
+  return { data: buffer.toString("base64"), mimeType };
 }
 
 // --- Handler principale Netlify ---
@@ -203,7 +239,7 @@ exports.handler = async (event) => {
   }
 
   const message = update.message;
-  if (!message || !message.text) {
+  if (!message || (!message.text && !message.photo)) {
     return { statusCode: 200, body: "Ignored" };
   }
 
@@ -214,7 +250,8 @@ exports.handler = async (event) => {
   }
 
   const chatId = message.chat.id;
-  const text = message.text.trim();
+  const text = (message.text || "").trim();
+  const photos = message.photo || [];
 
   try {
     // Comando /start
@@ -270,7 +307,14 @@ exports.handler = async (event) => {
     }
 
     // 3. Elaborazione vocabolo cinese
-    const card = await generateFlashcard(text);
+    let card;
+if (photos.length > 0) {
+  const bestPhoto = photos[photos.length - 1];
+  const image = await downloadTelegramPhotoBase64(bestPhoto.file_id);
+  card = await generateFlashcard("", image);
+} else {
+  card = await generateFlashcard(text);
+}
     const { duplicate } = await insertCard(card, update.update_id);
 
     if (duplicate) {
